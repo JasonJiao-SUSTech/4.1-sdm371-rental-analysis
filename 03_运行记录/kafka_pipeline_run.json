@@ -1,0 +1,22 @@
+{
+  "broker": "127.0.0.1:9092",
+  "topics": {
+    "village": "rent_chengzhongcun_finalreal",
+    "community": "rent_xiaoqu_finalreal"
+  },
+  "produced": {
+    "village": 2042,
+    "community": 4319
+  },
+  "consumed": {
+    "rent_chengzhongcun_finalreal": 2042,
+    "rent_xiaoqu_finalreal": 4319
+  },
+  "cleaned_records": 6360,
+  "dropped_records": 1,
+  "dropped_by_kind": {
+    "village": 0,
+    "community": 1
+  },
+  "output": "/home/hadoop/桌面/BigData/final_pro/project_clean/project/02_数据/cleaned_rentals.csv"
+}

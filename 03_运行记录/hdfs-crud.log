@@ -1,0 +1,28 @@
+[ENV] JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64（来源：环境变量）
+[ENV] HADOOP_HOME=/usr/local/hadoop（来源：环境变量）
+[ENV] HADOOP_CONF_DIR=/usr/local/hadoop/etc/hadoop（来源：环境变量）
+
+[READ/QUERY] initial records
+6361
+恩上村,盐田区,沙头角街道,盐田区沙头角街道田心社区恩上村,village,955.0,1466.0,2262.0,2849.0,,,
+圳美旧村,光明区,新湖街道,光明区新湖街道圳美社区圳美旧村,village,451.0,692.0,1068.0,1344.0,,,
+
+[INSERT] append CRUD测试村
+6362
+
+[UPDATE] 恩上村单间租金 955.0 -> 999.0
+6362
+恩上村,盐田区,沙头角街道,盐田区沙头角街道田心社区恩上村,village,999.0,1466.0,2262.0,2849.0,,,
+
+[DELETE] remove 圳美旧村 (unique target)
+圳美旧村 matches before delete: 1
+6361
+圳美旧村 matches after delete: 0
+
+[FINAL] query 恩上村 / CRUD测试村; confirm 圳美旧村 absent; 新屋村 retained
+恩上村,盐田区,沙头角街道,盐田区沙头角街道田心社区恩上村,village,999.0,1466.0,2262.0,2849.0,,,
+CRUD测试村,南山区,测试街道,测试地址,village,1000.0,1500.0,2000.0,2500.0,,,
+圳美旧村 matches: 0
+新屋村 matches (unchanged): 5
+Found 1 items
+-rw-r--r--   1 hadoop supergroup     696037 2026-12-14 21:48 /rental-project/crud/rental_records.csv

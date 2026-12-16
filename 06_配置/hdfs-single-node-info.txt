@@ -1,0 +1,6 @@
+JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64
+HADOOP_HOME=/tmp/hadoop-runtime/hadoop-3.3.6
+HADOOP_CONF_DIR=/tmp/hadoop-runtime/hadoop-3.3.6/etc/hadoop
+NameNode RPC=hdfs://127.0.0.1:9000
+NameNode Web UI=http://127.0.0.1:9870
+DataNode address=127.0.0.1:9866

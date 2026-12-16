@@ -1,0 +1,7 @@
+Apache Kafka 3.6.1 KRaft broker: 127.0.0.1:9092
+topic=rent_chengzhongcun_finalreal produced=2042 consumed=2042
+topic=rent_xiaoqu_finalreal produced=4319 consumed=4319
+cleaned_records=6360 output=cleaned_rentals.csv
+dropped_records=1
+dropped_by_kind=village=0 community=1
+simulation_scope=existing dataset replay only; Kafka transport and cleaning were actually run; HDFS storage is handled by run_hdfs_spark.sh

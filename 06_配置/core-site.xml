@@ -1,0 +1,1 @@
+<?xml version="1.0"?><configuration><property><name>fs.defaultFS</name><value>hdfs://127.0.0.1:9000</value></property><property><name>hadoop.tmp.dir</name><value>/home/jzc/大数据/project/.runtime/hadoop-tmp</value></property><property><name>dfs.replication</name><value>1</value></property></configuration>
