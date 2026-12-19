@@ -1,0 +1,4 @@
+model_name,train_n,test_n,rmse,mae,r2,is_best
+GBTRegressor,3866,961,21.6056,12.2465,0.6658,true
+RandomForestRegressor,3866,961,22.0927,12.3165,0.6506,false
+LinearRegression,3866,961,24.4441,13.6393,0.5722,false

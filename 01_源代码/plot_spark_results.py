@@ -6,6 +6,7 @@ Outputs (saved to 05_图表/):
 - 图2_小区各行政区高层平均租金.png
 - 图3_KMeans行政区聚类.png
 - 图4_KMeans评估与街道级聚类.png
+- 图5_Spark回归模型评估与租金预测.png
 """
 import csv
 from pathlib import Path
@@ -225,6 +226,83 @@ def plot_eval_and_street_kmeans(eval_rows, street_rows):
     print(f'saved {out_path}')
 
 
+def plot_regression_eval(eval_rows, val_rows):
+    ordered = sorted(eval_rows, key=lambda r: float(r['r2']))
+    names = [r['model_name'] for r in ordered]
+    r2s = [float(r['r2']) for r in ordered]
+    rmses = [float(r['rmse']) for r in ordered]
+    maes = [float(r['mae']) for r in ordered]
+    is_best = [str(r['is_best']).lower() == 'true' for r in ordered]
+
+    fig, axes = plt.subplots(1, 2, figsize=(12.6, 5.4), dpi=220, gridspec_kw={'width_ratios': [1.02, 1.18]})
+
+    # Left panel: 3-model test-set R2 comparison
+    ax_l = axes[0]
+    bar_colors = ['#0071E3' if b else '#94A3B8' for b in is_best]
+    bars = ax_l.barh(names, r2s, height=0.46, color=bar_colors, edgecolor='none')
+    ax_l.set_xlim(0, max(1.08, max(r2s) * 1.48))
+    for bar, r2, rmse, mae, b in zip(bars, r2s, rmses, maes, is_best):
+        tag = '（最优）' if b else ''
+        label = f'R²={r2:.3f}{tag}\nRMSE={rmse:.1f}  MAE={mae:.1f}'
+        ax_l.text(
+            r2 + 0.02,
+            bar.get_y() + bar.get_height() / 2,
+            label,
+            va='center',
+            ha='left',
+            fontsize=8.3,
+            color='#0F172A' if b else '#475569',
+            fontweight='bold' if b else 'normal',
+            linespacing=1.3,
+        )
+    ax_l.set_xlabel('测试集决定系数 R²（越高越好）', fontsize=10.2, color='#1F2937', labelpad=8)
+    ax_l.set_title('Spark MLlib 三模型测试集对比（80/20 切分）', fontsize=12.4, color='#111827', pad=11)
+    style_axes(ax_l, grid_axis='x')
+
+    # Right panel: Predicted vs Actual scatter
+    ax_r = axes[1]
+    clip_max = 260
+    color_map = {
+        '高性价比': '#248A3D',
+        '合理区间': '#94A3B8',
+        '溢价偏高': '#D70015',
+    }
+    alpha_map = {
+        '高性价比': 0.55,
+        '合理区间': 0.35,
+        '溢价偏高': 0.50,
+    }
+    clipped_n = 0
+    for r in val_rows:
+        if float(r['actual_rent']) > clip_max or float(r['pred_rent']) > clip_max:
+            clipped_n += 1
+
+    for tag in ['合理区间', '溢价偏高', '高性价比']:
+        pts = [r for r in val_rows if r['valuation_tag'] == tag]
+        xs = [float(r['pred_rent']) for r in pts if float(r['actual_rent']) <= clip_max and float(r['pred_rent']) <= clip_max]
+        ys = [float(r['actual_rent']) for r in pts if float(r['actual_rent']) <= clip_max and float(r['pred_rent']) <= clip_max]
+        ax_r.scatter(xs, ys, s=16, color=color_map[tag], alpha=alpha_map[tag], edgecolors='none', label=f'{tag} ({len(pts)})', zorder=3)
+
+    ax_r.plot([15, clip_max], [15, clip_max], linestyle='--', linewidth=1.2, color='#1D1D1F', alpha=0.65, label='理想预测线 y = x', zorder=4)
+    ax_r.set_xlim(15, clip_max)
+    ax_r.set_ylim(15, clip_max)
+    ax_r.set_xlabel('模型预测合理租金（元/㎡/月）', fontsize=10.2, color='#1F2937', labelpad=8)
+    ax_r.set_ylabel('实际参考租金（元/㎡/月）', fontsize=10.2, color='#1F2937', labelpad=8)
+    ax_r.set_title(f'预测值 vs 实际值（n={len(val_rows)}）', fontsize=12.4, color='#111827', pad=11)
+    ax_r.legend(frameon=True, facecolor='white', edgecolor='#E2E8F0', framealpha=0.92, fontsize=8.4, loc='upper left')
+    style_axes(ax_r, grid_axis='both')
+
+    note = '注：特征为行政区、街道、物业类型、KMeans 街道梯队与城中村单间均价（seed=42）'
+    if clipped_n:
+        note += f'；右图聚焦 15–{clip_max} 元/㎡，隐藏 {clipped_n} 条极端豪宅离群值'
+    fig.text(0.5, 0.014, note, ha='center', fontsize=8.6, color='#64748B')
+    fig.tight_layout(rect=[0, 0.04, 1, 1])
+    out_path = CHART_DIR / '图5_Spark回归模型评估与租金预测.png'
+    fig.savefig(out_path, dpi=220, facecolor='white')
+    plt.close(fig)
+    print(f'saved {out_path}')
+
+
 def main():
     CHART_DIR.mkdir(parents=True, exist_ok=True)
     configure_font()
@@ -239,6 +317,11 @@ def main():
     plot_horizontal_bar(c_dist, 'highrise_avg', '小区高层平均租金的空间差异', '小区高层平均租金（元/㎡/月）', '图2_小区各行政区高层平均租金.png')
     plot_district_kmeans(d_km)
     plot_eval_and_street_kmeans(k_eval, s_km)
+
+    reg_eval_path = DATA_DIR / 'regression_model_eval.csv'
+    val_path = DATA_DIR / 'community_valuation.csv'
+    if reg_eval_path.exists() and val_path.exists():
+        plot_regression_eval(load_csv('regression_model_eval.csv'), load_csv('community_valuation.csv'))
 
 
 if __name__ == '__main__':

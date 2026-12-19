@@ -47,7 +47,11 @@ SPARK_LOCAL_IP=127.0.0.1 "$SPARK_HOME/bin/spark-submit" --master local[2] "$ROOT
 SPARK_LOCAL_IP=127.0.0.1 "$SPARK_HOME/bin/spark-submit" --master local[2] "$ROOT/spark_mllib_cluster.py" \
   > "$BASE/03_运行记录/spark-mllib-kmeans.log" 2>&1
 
-# Step 3: Export all 7 analysis CSVs from HDFS to 02_数据/.
+# Step 2b: Spark MLlib supervised rent regression & valuation (HDFS -> HDFS).
+SPARK_LOCAL_IP=127.0.0.1 "$SPARK_HOME/bin/spark-submit" --master local[2] "$ROOT/spark_mllib_regression.py" \
+  > "$BASE/03_运行记录/spark-mllib-regression.log" 2>&1
+
+# Step 3: Export all 10 analysis CSVs from HDFS to 02_数据/.
 for name in \
   village_by_district \
   community_by_district \
@@ -55,7 +59,10 @@ for name in \
   community_by_street \
   district_kmeans \
   kmeans_k_eval \
-  street_kmeans; do
+  street_kmeans \
+  regression_model_eval \
+  rent_prediction_grid \
+  community_valuation; do
   hdfs dfs -get -f "/rental-project/analysis/${name}/part-*.csv" "$BASE/02_数据/${name}.csv"
 done
 
