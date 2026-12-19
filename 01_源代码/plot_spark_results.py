@@ -76,7 +76,7 @@ def plot_district_kmeans(rows):
         '中间租金区': COLOR_MID,
         '外围租金区': COLOR_OUTER,
     }
-    # Hand-tuned offsets (dx, dy in points) so zero labels overlap.
+    # Hand-tuned offsets (dx, dy in points) so that labels do not overlap.
     offsets = {
         '福田区': (0, -14),
         '南山区': (0, -14),

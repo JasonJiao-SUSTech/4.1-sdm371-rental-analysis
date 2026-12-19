@@ -279,6 +279,7 @@ detect_spark_home() {
     if env_valid_spark_home "$home"; then
       home="$(env_prefer_equivalent_candidate spark "$home" \
         "$BASE/../spark" \
+        "${HOME:-}/spark" \
         "${HOME:-}/opt/spark" \
         "/home/hadoop/opt/spark" \
         "/opt/spark")"
@@ -291,6 +292,7 @@ detect_spark_home() {
 
   home="$(env_try_home_candidates spark \
     "$BASE/../spark" \
+    "${HOME:-}/spark" \
     "${HOME:-}/opt/spark" \
     "/home/hadoop/opt/spark" \
     "/opt/spark" || true)"
@@ -301,7 +303,7 @@ detect_spark_home() {
     return 0
   fi
 
-  env_fail "无法定位 SPARK_HOME。已尝试 PATH 中的 spark-submit，以及候选：$BASE/../spark、${HOME:-}/opt/spark、/home/hadoop/opt/spark、/opt/spark。请设置 SPARK_HOME=/path/to/spark。"
+  env_fail "无法定位 SPARK_HOME。已尝试 PATH 中的 spark-submit，以及候选：$BASE/../spark、${HOME:-}/spark、${HOME:-}/opt/spark、/home/hadoop/opt/spark、/opt/spark。请设置 SPARK_HOME=/path/to/spark。"
   return 1
 }
 

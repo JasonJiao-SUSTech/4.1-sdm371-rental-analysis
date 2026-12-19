@@ -5,7 +5,7 @@
 ## 目录结构
 
 ```text
-final_pro/project_clean/project/
+project/
 ├── 01_源代码/           # 环境探测、Kafka 生产消费、HDFS CRUD、Spark SQL + MLlib 分析、图表生成、可视化页面、运行脚本
 ├── 02_数据/             # 清洗数据、行政区/街道汇总表、KMeans 聚类与评估结果、源文件清单
 ├── 03_运行记录/         # Kafka、HDFS CRUD、Spark SQL 与 MLlib 运行日志
@@ -30,7 +30,7 @@ final_pro/project_clean/project/
 3. **候选目录**（按存在性依次尝试）：
    - Kafka：`$BASE/.runtime/kafka` → `$ROOT/.runtime/kafka` → `$HOME/opt/kafka` → `/home/hadoop/opt/kafka` → `/opt/kafka` → `/usr/local/kafka`
    - Hadoop：`$BASE/.runtime/hadoop` → `$ROOT/.runtime/hadoop` → `/usr/local/hadoop` → `$HOME/opt/hadoop` → `/opt/hadoop`
-   - Spark：`$BASE/../spark` → `$HOME/opt/spark` → `/home/hadoop/opt/spark` → `/opt/spark`
+   - Spark：`$BASE/../spark` → `$HOME/spark` → `$HOME/opt/spark` → `/home/hadoop/opt/spark` → `/opt/spark`
 4. **仍找不到则明确报错**：错误信息会列出已尝试的候选和环境变量覆盖示例。
 
 其中 `ROOT` 是 `01_源代码/` 目录，`BASE` 是项目根目录。脚本会验证候选目录中的目标可执行文件确实存在。
@@ -44,25 +44,26 @@ final_pro/project_clean/project/
 
 `flask` 缺失不会导致脚本失败，`check_env.sh` 会以 `WARN` 报告，供 Flask 页面使用。
 
-## 当前机器环境
+## 已验证运行环境
 
-项目报告生成时的环境与当前机器环境不同：
+项目已在焦正铖本机与队友验证机两套环境中核验，组件版本如下：
 
-| 组件 | 报告原始运行环境 | 当前机器 |
+| 组件 | 焦正铖本机（Spark 实跑、日志与截图环境） | 队友验证机（`/home/hadoop`） |
 |---|---|---|
-| Python | Python 3.10 | Python 3.12.3 |
-| Java | Java 11 | OpenJDK 21.0.13.1 |
-| Hadoop | Hadoop 3.3.6 | Hadoop 3.5.0 |
-| Spark | Spark 3.5.3 | Spark 4.3.0 |
-| Kafka | Kafka 3.6.1 | Kafka 3.6.1 |
+| Python | Python 3.10.12（`/usr/bin/python3`，含 `kafka-python`/`odfpy`/`Flask`/`matplotlib`） | Python 3.12.3（`/home/hadoop/opt/kafka-env`） |
+| Java | OpenJDK 11 | OpenJDK 21.0.13.1 |
+| Hadoop | Hadoop 3.3.6（项目内 `.runtime/hadoop`） | Hadoop 3.5.0 |
+| Spark | Spark 3.5.3（`/home/jzc/spark`） | Spark 4.3.0 |
+| Kafka | Kafka 3.6.1（项目内 `.runtime/kafka`） | Kafka 3.6.1（`/home/hadoop/opt/kafka`） |
 
-当前机器的关键事实：
+说明：`.runtime/` 已列入 `.gitignore` 不会随仓库克隆；全新克隆时需自行安装 Hadoop/Kafka/Spark 或通过环境变量指定路径。
+
+队友验证机的关键事实：
 
 - Kafka 发行版：`/home/hadoop/opt/kafka`
 - Python Kafka 客户端环境：`/home/hadoop/opt/kafka-env`
 - `kafka-env` 当前版本：`kafka-python 3.0.13`、`odfpy 1.4.1`、`Flask 3.1.3`
 - 系统 `python3` 有 `odf` 但没有 `kafka`；`check_env.sh` 会自动选择 `kafka-env`，不要假设系统 `python3` 已安装 Kafka 客户端。
-- 当前报告环境中的 Python 3.10 / Java 11 等是历史运行环境，不是当前机器的默认工具版本。
 
 ## Python 依赖安装
 
@@ -99,8 +100,9 @@ bash 01_源代码/run_kafka_pipeline.sh
 bash 01_源代码/run_hdfs_spark.sh
 bash 01_源代码/hdfs_crud_demo.sh
 
-# 使用已安装 Flask 的解释器启动页面；当前机器为 kafka-env
-/home/hadoop/opt/kafka-env/bin/python 01_源代码/visualization_dashboard.py
+# 使用已安装 Flask 的解释器启动页面
+python3 01_源代码/visualization_dashboard.py   # 焦正铖本机
+/home/hadoop/opt/kafka-env/bin/python 01_源代码/visualization_dashboard.py   # 队友验证机
 ```
 
 说明：
@@ -169,6 +171,7 @@ PYTHON_BIN=/custom/python bash 01_源代码/check_env.sh
 - **主要指标（Spark 3.5.3 实跑日志）**：
   - 行政区级（n=10，4 项去共线特征）：`k=2` Cost=6.6753 / Silhouette=0.8582；`k=3` Cost=3.0793 / Silhouette=0.7543（2 轮收敛，选用）；`k=4` Cost=1.1117 / Silhouette=0.7507；`k=5` Cost=0.7855 / Silhouette=0.5086；`k=6` Cost=2.4468 / Silhouette=0.3968。
   - 街道级（n=69，2 项核心特征）：`k=2` Cost=26.7043 / Silhouette=0.8514；`k=3` Cost=20.2751 / Silhouette=0.7609（2 轮收敛，选用）；`k=4` Cost=9.8502 / Silhouette=0.7168；`k=5` Cost=6.1926 / Silhouette=0.7603；`k=6` Cost=5.0049 / Silhouette=0.7155。
+- **选择 `k=3` 的说明**：`k=2` 轮廓系数最高（0.8582），但只能区分“核心/非核心”，无法刻画中间梯队；`k=4` 轮廓系数（0.7507）与 `k=3`（0.7543）几乎相同，但 10 个样本分 4 簇平均每簇不到 3 个区，解释意义有限；行政区 `k=6` Cost（2.4468）高于 `k=5`（0.7855）是固定 `seed=42` 单次初始化陷入局部最优（KMeans 只保证局部最优），不影响 `k=3` 结论；街道级标签按簇中心相对高低命名，“高租金街道”4 个主要由小区高层租金显著偏高拉出，“中租金街道”23 个涵盖福田/罗湖/南山大部分街道及宝安新安、西乡与龙华民治。
 - **行政区聚类结果（与去共线前一致，更加稳健）**：核心租金区 = 福田区、南山区、罗湖区；中间租金区 = 宝安区、盐田区、龙华区；外围租金区 = 龙岗区、光明区、坪山区、大鹏新区。
 - **HDFS 与本地产物**：HDFS `/rental-project/analysis/` 共 7 个目录；导出到 `02_数据/` 为 `village_by_district.csv`、`community_by_district.csv`、`village_by_street.csv`、`community_by_street.csv`、`district_kmeans.csv`、`kmeans_k_eval.csv`、`street_kmeans.csv`；日志 `03_运行记录/spark-analysis.log`、`03_运行记录/spark-mllib-kmeans.log`；图表 `05_图表/图1..图4.png`；截图 `04_截图/13_hdfs_analysis_output.png`、`15_dashboard.png`、`16_mllib_kmeans.png`。
 - **口径提醒**：`StandardScaler` 仅用于 KMeans 距离计算，消除元/月与元/m²/月的量纲差异；两类住房的绝对值仍不能直接比较。
