@@ -158,6 +158,7 @@ detect_kafka_home() {
   home="$(env_kafka_from_path || true)"
   if [[ -n "$home" ]]; then
     home="$(env_prefer_equivalent_candidate kafka "$home" \
+      "$BASE/.runtime/kafka" \
       "$ROOT/.runtime/kafka" \
       "${HOME:-}/opt/kafka" \
       "/home/hadoop/opt/kafka" \
@@ -170,6 +171,7 @@ detect_kafka_home() {
   fi
 
   home="$(env_try_home_candidates kafka \
+    "$BASE/.runtime/kafka" \
     "$ROOT/.runtime/kafka" \
     "${HOME:-}/opt/kafka" \
     "/home/hadoop/opt/kafka" \
@@ -182,7 +184,7 @@ detect_kafka_home() {
     return 0
   fi
 
-  env_fail "无法定位 KAFKA_HOME。已尝试 PATH 中的 kafka-topics.sh/kafka-server-start.sh，以及候选：$ROOT/.runtime/kafka、${HOME:-}/opt/kafka、/home/hadoop/opt/kafka、/opt/kafka、/usr/local/kafka。请设置 KAFKA_HOME=/path/to/kafka。"
+  env_fail "无法定位 KAFKA_HOME。已尝试 PATH 中的 kafka-topics.sh/kafka-server-start.sh，以及候选：$BASE/.runtime/kafka、$ROOT/.runtime/kafka、${HOME:-}/opt/kafka、/home/hadoop/opt/kafka、/opt/kafka、/usr/local/kafka。请设置 KAFKA_HOME=/path/to/kafka。"
   return 1
 }
 
@@ -203,6 +205,7 @@ detect_hadoop_home() {
     home="$(env_home_from_exe "$found")"
     if env_valid_hadoop_home "$home"; then
       home="$(env_prefer_equivalent_candidate hadoop "$home" \
+        "$BASE/.runtime/hadoop" \
         "$ROOT/.runtime/hadoop" \
         "/usr/local/hadoop" \
         "${HOME:-}/opt/hadoop" \
@@ -215,6 +218,7 @@ detect_hadoop_home() {
   fi
 
   home="$(env_try_home_candidates hadoop \
+    "$BASE/.runtime/hadoop" \
     "$ROOT/.runtime/hadoop" \
     "/usr/local/hadoop" \
     "${HOME:-}/opt/hadoop" \
@@ -226,7 +230,7 @@ detect_hadoop_home() {
     return 0
   fi
 
-  env_fail "无法定位 HADOOP_HOME。已尝试 PATH 中的 hdfs，以及候选：$ROOT/.runtime/hadoop、/usr/local/hadoop、${HOME:-}/opt/hadoop、/opt/hadoop。请设置 HADOOP_HOME=/path/to/hadoop。"
+  env_fail "无法定位 HADOOP_HOME。已尝试 PATH 中的 hdfs，以及候选：$BASE/.runtime/hadoop、$ROOT/.runtime/hadoop、/usr/local/hadoop、${HOME:-}/opt/hadoop、/opt/hadoop。请设置 HADOOP_HOME=/path/to/hadoop。"
   return 1
 }
 
