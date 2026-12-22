@@ -18,5 +18,5 @@
     "village": 0,
     "community": 1
   },
-  "output": "/home/hadoop/桌面/BigData/final_pro/project_clean/project/02_数据/cleaned_rentals.csv"
+  "output": "/home/jzc/大数据/project/02_数据/cleaned_rentals.csv"
 }

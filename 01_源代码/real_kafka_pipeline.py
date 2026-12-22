@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 
 from kafka import KafkaProducer, KafkaConsumer
@@ -184,7 +185,7 @@ def _stage_csv(path, fieldnames, rows, encoding):
     tmp = Path(tmp_file.name)
     try:
         with tmp_file:
-            writer = csv.DictWriter(tmp_file, fieldnames=fieldnames)
+            writer = csv.DictWriter(tmp_file, fieldnames=fieldnames, lineterminator="\n")
             writer.writeheader()
             for row in rows:
                 writer.writerow(row)
@@ -351,17 +352,29 @@ def main():
         group_id="rent-cleaning-finalreal",
         auto_offset_reset="earliest",
         enable_auto_commit=False,
-        consumer_timeout_ms=30000,
         value_deserializer=lambda b: json.loads(b.decode("utf-8")),
     )
     clean_rows = []
     raw_count = {topic: 0 for topic in TOPICS.values()}
-    for msg in consumer:
-        kind = "village" if msg.topic == TOPICS["village"] else "community"
-        raw_count[msg.topic] += 1
-        row = clean(kind, {"payload": msg.value["record"]})
-        if row:
-            clean_rows.append(row)
+    expected = {TOPICS[kind]: count[kind] for kind in count}
+    deadline = time.monotonic() + 30.0
+    drained_after_expected = False
+    while time.monotonic() < deadline:
+        batch = consumer.poll(timeout_ms=1000)
+        if batch:
+            for tp, messages in batch.items():
+                kind = "village" if tp.topic == TOPICS["village"] else "community"
+                for msg in messages:
+                    raw_count[tp.topic] += 1
+                    row = clean(kind, {"payload": msg.value["record"]})
+                    if row:
+                        clean_rows.append(row)
+            drained_after_expected = False
+            continue
+        if all(raw_count[topic] >= expected[topic] for topic in expected):
+            if drained_after_expected:
+                break
+            drained_after_expected = True
 
     out_path = OUT / "cleaned_rentals.csv"
     manifest_path = OUT / "source_manifest.csv"

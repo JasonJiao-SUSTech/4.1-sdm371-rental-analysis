@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""Apple HIG minimalist Flask visualization dashboard for Shenzhen rental analysis.
+"""Minimalist Apple HIG Flask dashboard for Shenzhen rental analysis.
 
-Serves Spark SQL summaries, Spark MLlib KMeans clustering & k-evaluation,
-Spark MLlib supervised rent regression metrics, community valuation rankings,
-reproducible charts (/charts/<filename>), and a live Rent Estimator API (/api/predict).
+Three focused views (URL-addressable via ?tab=estimator|spatial|model):
+1. 智能估价: Live Spark MLlib rent estimator (/api/predict) + interactive Top 10 valuation table
+2. 空间分布: District bar comparison + filterable 69-street KMeans tier table
+3. 模型评估: Compact 3-model regression metrics, KMeans k=3 summary, and charts (/charts/<filename>)
 """
+import argparse
 import csv
 import html
 import json
+import logging
 from collections import defaultdict
 from pathlib import Path
 
 from flask import Flask, abort, jsonify, render_template_string, request, send_from_directory
+from werkzeug.serving import make_server
 
 BASE = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE / '02_数据'
@@ -24,17 +28,18 @@ DISTRICT_ORDER = [
     '盐田区', '龙岗区', '光明区', '坪山区', '大鹏新区',
 ]
 BUILDING_TYPES = ['高层', '多层', '低密度']
+TABS = ('estimator', 'spatial', 'model')
 
 TEMPLATE = '''<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>深圳租房租金空间分析 · Spark MLlib</title>
+<title>深圳租房租金分析</title>
 <style>
   :root {
     --bg: #F5F5F7;
-    --header-bg: rgba(245, 245, 247, 0.78);
+    --header-bg: rgba(245, 245, 247, 0.80);
     --surface: #FFFFFF;
     --surface-2: #F2F2F7;
     --ink: #1D1D1F;
@@ -42,21 +47,21 @@ TEMPLATE = '''<!doctype html>
     --hairline: rgba(0, 0, 0, 0.08);
     --track: rgba(118, 118, 128, 0.12);
     --accent: #0071E3;
-    --accent-soft: rgba(0, 113, 227, 0.11);
+    --accent-soft: rgba(0, 113, 227, 0.10);
     --ok: #248A3D;
     --ok-soft: rgba(36, 138, 61, 0.10);
     --warn: #B25000;
     --warn-soft: rgba(178, 80, 0, 0.10);
     --bad: #D70015;
     --bad-soft: rgba(215, 0, 21, 0.09);
-    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03), 0 8px 24px rgba(0, 0, 0, 0.035);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03), 0 6px 20px rgba(0, 0, 0, 0.03);
     --shadow-pill: 0 1px 3px rgba(0, 0, 0, 0.14), 0 0 0 0.5px rgba(0, 0, 0, 0.05);
     --ease: cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   [data-theme="dark"] {
     --bg: #000000;
-    --header-bg: rgba(0, 0, 0, 0.76);
+    --header-bg: rgba(0, 0, 0, 0.78);
     --surface: #1C1C1E;
     --surface-2: #2C2C2E;
     --ink: #F5F5F7;
@@ -72,11 +77,12 @@ TEMPLATE = '''<!doctype html>
     --bad: #FF453A;
     --bad-soft: rgba(255, 69, 58, 0.16);
     --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.04) inset;
-    --shadow-pill: 0 1px 4px rgba(0, 0, 0, 0.40), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+    --shadow-pill: 0 1px 4px rgba(0, 0, 0, 0.42), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
   }
 
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
                  "PingFang SC", "Noto Sans CJK SC", "Helvetica Neue", Arial, sans-serif;
@@ -85,9 +91,10 @@ TEMPLATE = '''<!doctype html>
     line-height: 1.5;
     font-size: 14px;
     -webkit-font-smoothing: antialiased;
-    transition: background-color 240ms var(--ease), color 240ms var(--ease);
+    transition: background-color 220ms var(--ease), color 220ms var(--ease);
   }
   .num { font-variant-numeric: tabular-nums; }
+  .hidden { display: none !important; }
 
   /* Sticky translucent top bar */
   .topbar {
@@ -100,34 +107,25 @@ TEMPLATE = '''<!doctype html>
     border-bottom: 1px solid var(--hairline);
   }
   .topbar-inner {
-    max-width: 1120px;
+    max-width: 1060px;
     margin: 0 auto;
     padding: 0 24px;
-    height: 54px;
-    display: flex;
+    height: 56px;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
     align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-  }
-  .brand {
-    display: flex;
-    align-items: baseline;
-    gap: 10px;
-    min-width: 0;
+    gap: 12px;
   }
   .brand-title {
     font-size: 15px;
     font-weight: 600;
-    letter-spacing: -0.01em;
+    letter-spacing: -0.012em;
     color: var(--ink);
     white-space: nowrap;
   }
-  .brand-meta {
-    font-size: 12px;
-    color: var(--muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .topbar-right {
+    display: flex;
+    justify-content: flex-end;
   }
   .theme-btn {
     border: 1px solid var(--hairline);
@@ -143,18 +141,20 @@ TEMPLATE = '''<!doctype html>
     align-items: center;
     gap: 6px;
     white-space: nowrap;
-    transition: background-color 180ms var(--ease), border-color 180ms var(--ease);
+    transition: border-color 180ms var(--ease);
   }
   .theme-btn:hover { border-color: var(--accent); }
 
   /* Layout */
   .container {
-    max-width: 1120px;
+    max-width: 1060px;
     margin: 0 auto;
-    padding: 24px 24px 56px;
+    padding: 24px 24px 48px;
+  }
+  .tab-panel {
     display: flex;
     flex-direction: column;
-    gap: 20px;
+    gap: 18px;
   }
   .card {
     background: var(--surface);
@@ -166,10 +166,10 @@ TEMPLATE = '''<!doctype html>
   .card-head {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: 8px 16px;
-    padding-bottom: 16px;
+    padding-bottom: 15px;
     border-bottom: 1px solid var(--hairline);
     margin-bottom: 20px;
   }
@@ -181,24 +181,79 @@ TEMPLATE = '''<!doctype html>
     color: var(--ink);
   }
   .card-sub {
-    font-size: 12px;
+    font-size: 12.5px;
     color: var(--muted);
     display: inline-flex;
     align-items: center;
     gap: 6px;
   }
-  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
-  .grid-2-uneven { display: grid; grid-template-columns: 1.02fr 1.25fr; gap: 20px; }
-  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
-  @media (max-width: 900px) {
-    .grid-2, .grid-2-uneven, .grid-3, .estimator-grid { grid-template-columns: 1fr !important; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .grid-2-eval { display: grid; grid-template-columns: 1.18fr 0.82fr; gap: 18px; }
+  @media (max-width: 860px) {
+    .topbar-inner { grid-template-columns: auto 1fr auto; padding: 0 14px; }
+    .brand-title { font-size: 14px; }
+    .grid-2, .grid-2-eval, .estimator-grid { grid-template-columns: 1fr !important; }
     .est-left { border-right: 0 !important; padding-right: 0 !important; border-bottom: 1px solid var(--hairline); padding-bottom: 20px; }
-    .brand-meta { display: none; }
-    .container { padding: 16px 14px 44px; }
+    .container { padding: 16px 14px 40px; }
     .card { padding: 18px 16px; border-radius: 16px; }
+    .charts-grid { grid-template-columns: 1fr !important; }
   }
 
-  /* Hero Rent Estimator (approved Apple HIG Inspector) */
+  /* Sliding Segmented Control */
+  .seg-track {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(var(--seg-count, 3), 1fr);
+    padding: 3px;
+    height: 34px;
+    border-radius: 10px;
+    background: var(--track);
+    user-select: none;
+  }
+  .seg-track.nav {
+    height: 34px;
+    min-width: 264px;
+    border-radius: 9999px;
+  }
+  .seg-track.nav .seg-pill { border-radius: 9999px; }
+  .seg-track.compact {
+    height: 30px;
+    border-radius: 8px;
+    min-width: 196px;
+  }
+  .seg-pill {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 3px;
+    width: calc((100% - 6px) / var(--seg-count, 3));
+    border-radius: 7.5px;
+    background: var(--surface);
+    box-shadow: var(--shadow-pill);
+    transition: transform 260ms var(--ease);
+    pointer-events: none;
+    z-index: 0;
+  }
+  .seg-track.compact .seg-pill { border-radius: 6px; }
+  .seg-btn {
+    position: relative;
+    z-index: 1;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    padding: 0 10px;
+    white-space: nowrap;
+    transition: color 200ms var(--ease);
+  }
+  .seg-btn:hover:not(:disabled) { color: var(--ink); }
+  .seg-btn[aria-pressed="true"] { color: var(--ink); font-weight: 600; }
+  .seg-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+  /* Hero Rent Estimator */
   .estimator-grid {
     display: grid;
     grid-template-columns: 5fr 7fr;
@@ -210,7 +265,7 @@ TEMPLATE = '''<!doctype html>
     border-right: 1px solid var(--hairline);
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: 17px;
     min-width: 0;
   }
   .field-label {
@@ -255,56 +310,7 @@ TEMPLATE = '''<!doctype html>
     color: var(--muted);
   }
 
-  /* Apple Sliding Segmented Control */
-  .seg-track {
-    position: relative;
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    padding: 3px;
-    height: 34px;
-    border-radius: 10px;
-    background: var(--track);
-    user-select: none;
-  }
-  .seg-track.compact {
-    grid-template-columns: repeat(2, 1fr);
-    height: 30px;
-    border-radius: 8px;
-    min-width: 196px;
-  }
-  .seg-pill {
-    position: absolute;
-    top: 3px;
-    bottom: 3px;
-    left: 3px;
-    width: calc((100% - 6px) / var(--seg-count, 3));
-    border-radius: 7.5px;
-    background: var(--surface);
-    box-shadow: var(--shadow-pill);
-    transition: transform 260ms var(--ease);
-    pointer-events: none;
-    z-index: 0;
-  }
-  .seg-track.compact .seg-pill { border-radius: 6px; }
-  .seg-btn {
-    position: relative;
-    z-index: 1;
-    border: 0;
-    background: transparent;
-    color: var(--muted);
-    font-size: 12.5px;
-    font-weight: 500;
-    font-family: inherit;
-    cursor: pointer;
-    padding: 0 8px;
-    white-space: nowrap;
-    transition: color 220ms var(--ease);
-  }
-  .seg-btn:hover:not(:disabled) { color: var(--ink); }
-  .seg-btn[aria-pressed="true"] { color: var(--ink); font-weight: 600; }
-  .seg-btn:disabled { opacity: 0.35; cursor: not-allowed; }
-
-  /* Apple Hairline Slider */
+  /* Slider */
   .apple-slider {
     -webkit-appearance: none;
     appearance: none;
@@ -343,17 +349,17 @@ TEMPLATE = '''<!doctype html>
   .slider-ends {
     display: flex;
     justify-content: space-between;
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--muted);
     margin-top: 6px;
   }
 
-  /* Hero valuation right side */
+  /* Hero output */
   .est-right {
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 20px;
+    gap: 22px;
     min-width: 0;
   }
   .hero-eyebrow { font-size: 12px; color: var(--muted); }
@@ -364,10 +370,10 @@ TEMPLATE = '''<!doctype html>
     margin-top: 4px;
   }
   .hero-num {
-    font-size: 46px;
+    font-size: 48px;
     font-weight: 600;
-    letter-spacing: -0.03em;
-    line-height: 1.05;
+    letter-spacing: -0.032em;
+    line-height: 1.04;
     color: var(--ink);
   }
   .hero-unit { font-size: 15px; color: var(--muted); }
@@ -394,7 +400,7 @@ TEMPLATE = '''<!doctype html>
     font-weight: 500;
   }
 
-  /* Apple Health-style Continuous Spectrum */
+  /* Apple Health-style range spectrum */
   .spectrum-head {
     display: flex;
     justify-content: space-between;
@@ -419,7 +425,7 @@ TEMPLATE = '''<!doctype html>
     height: 6px;
     border-radius: 9999px;
     background: var(--accent-soft);
-    transition: left 260ms var(--ease), width 260ms var(--ease);
+    transition: left 240ms var(--ease), width 240ms var(--ease);
   }
   .spectrum-tick {
     position: absolute;
@@ -428,7 +434,7 @@ TEMPLATE = '''<!doctype html>
     border-radius: 9999px;
     background: var(--accent);
     transform: translateX(-50%);
-    transition: left 260ms var(--ease);
+    transition: left 240ms var(--ease);
   }
   .spectrum-dot {
     position: absolute;
@@ -462,34 +468,75 @@ TEMPLATE = '''<!doctype html>
 
   .ref-strip {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 16px;
-    padding-top: 14px;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 20px;
+    padding-top: 15px;
     border-top: 1px solid var(--hairline);
-    font-size: 12px;
   }
-  .ref-label { color: var(--muted); }
-  .ref-val { font-size: 13.5px; font-weight: 600; color: var(--ink); margin-top: 2px; }
-  .est-footnote {
-    margin: 16px 0 0;
-    padding-top: 12px;
-    border-top: 1px solid var(--hairline);
+  .ref-label { font-size: 12px; color: var(--muted); }
+  .ref-val { font-size: 14.5px; font-weight: 600; color: var(--ink); margin-top: 2px; }
+
+  /* Tables */
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td {
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--hairline);
+    text-align: right;
+    white-space: nowrap;
+  }
+  th {
     font-size: 12px;
+    font-weight: 500;
     color: var(--muted);
   }
+  td { color: var(--ink); }
+  th.left, td.left { text-align: left; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr.row-best { background: var(--accent-soft); }
+  tbody tr.row-best td:first-child { border-radius: 8px 0 0 8px; font-weight: 600; }
+  tbody tr.row-best td:last-child { border-radius: 0 8px 8px 0; }
+  tbody tr.clickable { cursor: pointer; transition: background-color 140ms var(--ease); }
+  tbody tr.clickable:hover { background: var(--surface-2); }
+  .table-wrap { overflow-x: auto; }
+  .table-scroll {
+    max-height: 390px;
+    overflow-y: auto;
+    border-top: 1px solid var(--hairline);
+  }
+  .table-scroll thead th {
+    position: sticky;
+    top: 0;
+    background: var(--surface);
+    z-index: 2;
+  }
 
-  /* Slim Apple horizontal bars */
-  .bar-row { margin: 10px 0; }
+  .val-pos { color: var(--bad); font-weight: 500; }
+  .val-neg { color: var(--ok); font-weight: 500; }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 9999px;
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+  .pill-ok { color: var(--ok); background: var(--ok-soft); }
+  .pill-warn { color: var(--warn); background: var(--warn-soft); }
+  .pill-bad { color: var(--bad); background: var(--bad-soft); }
+  .pill-accent { color: var(--accent); background: var(--accent-soft); }
+  .pill-muted { color: var(--muted); background: var(--surface-2); }
+
+  /* Slim district bars */
+  .bar-row { margin: 11px 0; }
   .bar-meta {
     display: flex;
     justify-content: space-between;
     align-items: baseline;
-    font-size: 12.5px;
+    font-size: 13px;
     margin-bottom: 4px;
   }
   .bar-name { font-weight: 500; color: var(--ink); }
-  .bar-stat { color: var(--muted); font-size: 12px; }
-  .bar-stat strong { color: var(--ink); font-weight: 600; }
+  .bar-stat { color: var(--ink); font-weight: 600; font-size: 12.5px; }
   .bar-rail {
     height: 7px;
     border-radius: 9999px;
@@ -502,85 +549,28 @@ TEMPLATE = '''<!doctype html>
     background: var(--accent);
   }
 
-  /* Clean tables */
-  table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
-  th, td {
-    padding: 9px 10px;
-    border-bottom: 1px solid var(--hairline);
-    text-align: right;
-    white-space: nowrap;
-  }
-  th {
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--muted);
-    background: transparent;
-  }
-  td { color: var(--ink); }
-  th.left, td.left { text-align: left; }
-  tbody tr:last-child td { border-bottom: 0; }
-  tbody tr.row-best { background: var(--accent-soft); }
-  tbody tr.row-best td:first-child { border-radius: 8px 0 0 8px; font-weight: 600; }
-  tbody tr.row-best td:last-child { border-radius: 0 8px 8px 0; }
-  .table-wrap { overflow-x: auto; }
-  .table-scroll {
-    max-height: 360px;
-    overflow-y: auto;
-    border-top: 1px solid var(--hairline);
-    border-bottom: 1px solid var(--hairline);
-  }
-  .table-scroll thead th {
-    position: sticky;
-    top: 0;
-    background: var(--surface);
-    z-index: 2;
-  }
-
-  /* Subtle Bento tier cards */
-  .tier-card {
-    background: var(--surface-2);
-    border: 1px solid var(--hairline);
-    border-radius: 14px;
-    padding: 14px 16px;
-  }
-  .tier-top {
+  /* Street tier summary strip */
+  .tier-strip {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 7px;
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--ink);
+    gap: 10px 22px;
+    margin-bottom: 14px;
+    font-size: 13px;
   }
-  .tier-count {
-    font-size: 24px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-    margin: 4px 0 3px;
-    color: var(--ink);
-  }
-  .tier-desc { font-size: 12px; color: var(--muted); line-height: 1.45; }
-
-  .pill {
+  .tier-metric {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    padding: 2px 8px;
-    border-radius: 9999px;
-    font-size: 12px;
-    font-weight: 500;
+    gap: 7px;
+    color: var(--muted);
   }
-  .pill-ok { color: var(--ok); background: var(--ok-soft); }
-  .pill-warn { color: var(--warn); background: var(--warn-soft); }
-  .pill-bad { color: var(--bad); background: var(--bad-soft); }
-  .pill-accent { color: var(--accent); background: var(--accent-soft); }
-  .pill-muted { color: var(--muted); background: var(--surface-2); }
-
+  .tier-metric strong { color: var(--ink); font-weight: 600; }
   .filters {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 10px;
-    margin: 16px 0 12px;
+    margin-bottom: 14px;
     font-size: 12.5px;
     color: var(--muted);
   }
@@ -596,11 +586,70 @@ TEMPLATE = '''<!doctype html>
     outline: none;
   }
 
+  /* Model ratio bar & KMeans rows */
+  .ratio-wrap {
+    margin-top: 18px;
+    padding-top: 15px;
+    border-top: 1px solid var(--hairline);
+  }
+  .ratio-bar {
+    height: 8px;
+    border-radius: 9999px;
+    overflow: hidden;
+    display: flex;
+    gap: 2px;
+    margin: 9px 0 10px;
+  }
+  .ratio-seg { height: 100%; }
+  .ratio-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 18px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .ratio-legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .ratio-legend strong { color: var(--ink); font-weight: 600; }
+
+  .tier-row {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .tier-row:last-of-type { border-bottom: 0; }
+  .tier-row-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 600;
+    font-size: 13px;
+    min-width: 96px;
+    color: var(--ink);
+  }
+  .tier-row-members {
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+  .model-footnote {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--hairline);
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  /* Charts */
+  .charts-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .charts-grid .wide { grid-column: 1 / -1; }
   .chart-box {
     background: #FFFFFF;
     border: 1px solid var(--hairline);
     border-radius: 14px;
     padding: 12px;
+    margin: 0;
   }
   .chart-img { width: 100%; height: auto; display: block; border-radius: 8px; }
   .chart-cap {
@@ -609,244 +658,154 @@ TEMPLATE = '''<!doctype html>
     margin-top: 8px;
     text-align: center;
   }
-  .charts-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-  .charts-grid .wide { grid-column: 1 / -1; }
-  @media (max-width: 900px) { .charts-grid { grid-template-columns: 1fr; } }
-
-  .note { font-size: 12px; color: var(--muted); margin: 12px 0 0; line-height: 1.55; }
-  .subhead { font-size: 13.5px; font-weight: 600; color: var(--ink); margin: 18px 0 8px; }
-  .subhead:first-child { margin-top: 0; }
-  .val-pos { color: var(--bad); font-weight: 500; }
-  .val-neg { color: var(--ok); font-weight: 500; }
-
-  details.clean-details > summary {
-    cursor: pointer;
-    list-style: none;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 16px;
-    font-weight: 600;
-    color: var(--ink);
-    user-select: none;
-  }
-  details.clean-details > summary::-webkit-details-marker { display: none; }
-  details.clean-details[open] > summary {
-    padding-bottom: 14px;
-    border-bottom: 1px solid var(--hairline);
-    margin-bottom: 16px;
-  }
-  .summary-hint { font-size: 12px; font-weight: 400; color: var(--muted); }
-  .hidden { display: none !important; }
+  .row-hint { font-size: 12px; color: var(--muted); margin: 10px 0 0; }
 </style>
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <div class="brand">
-        <span class="brand-title">深圳租房租金空间分析</span>
-        <span class="brand-meta">Kafka → HDFS → Spark SQL · KMeans · 监督回归</span>
+      <div class="brand-title">深圳租房租金分析</div>
+      <nav class="seg-track nav" style="--seg-count:3;" role="tablist" aria-label="功能视图">
+        <div id="navPill" class="seg-pill"></div>
+        <button type="button" class="seg-btn nav-btn" data-tab="estimator" role="tab" aria-pressed="true">智能估价</button>
+        <button type="button" class="seg-btn nav-btn" data-tab="spatial" role="tab" aria-pressed="false">空间分布</button>
+        <button type="button" class="seg-btn nav-btn" data-tab="model" role="tab" aria-pressed="false">模型评估</button>
+      </nav>
+      <div class="topbar-right">
+        <button id="themeToggle" class="theme-btn" type="button" aria-label="切换深浅色主题">
+          <svg id="themeIconMoon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/>
+          </svg>
+          <svg id="themeIconSun" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="hidden">
+            <circle cx="12" cy="12" r="4.5"/><path d="M12 2.5v2M12 19.5v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2.5 12h2M19.5 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+          </svg>
+          <span id="themeLabel">深色</span>
+        </button>
       </div>
-      <button id="themeToggle" class="theme-btn" type="button" aria-label="切换深浅色主题">
-        <svg id="themeIconMoon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/>
-        </svg>
-        <svg id="themeIconSun" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="hidden">
-          <circle cx="12" cy="12" r="4.5"/><path d="M12 2.5v2M12 19.5v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2.5 12h2M19.5 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
-        </svg>
-        <span id="themeLabel">深色</span>
-      </button>
     </div>
   </header>
 
   <main class="container">
-    {% if has_estimator %}
-    <!-- Hero Module: Apple HIG Rent Estimator -->
-    <section class="card" id="estimator">
-      <div class="card-head">
-        <h1 class="card-title">深圳租金智能估价器</h1>
-        <div class="card-sub">
-          <span id="tierDot" class="status-dot"></span>
-          <span id="tierText" style="color:var(--ink);font-weight:500;">—</span>
-          <span id="modelMeta" class="num">· Spark MLlib</span>
-        </div>
-      </div>
-
-      <div class="estimator-grid">
-        <!-- Left: Controls -->
-        <div class="est-left">
-          <div>
-            <div class="field-label">
-              <label for="streetSelect">地段（行政区 · 街道）</label>
-              <span class="num">{{ street_options_count }} 个街道</span>
-            </div>
-            <div class="select-wrap">
-              <select id="streetSelect" class="apple-select">
-                {% for dist, sts in grouped_streets %}
-                <optgroup label="{{ dist }}">
-                  {% for st in sts %}
-                  <option value="{{ dist }}|||{{ st }}"{% if dist == default_district and st == default_street %} selected{% endif %}>{{ dist }} · {{ st }}</option>
-                  {% endfor %}
-                </optgroup>
-                {% endfor %}
-              </select>
-              <svg class="select-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M4.5 6.5L8 10l3.5-3.5" />
-              </svg>
-            </div>
-          </div>
-
-          <div>
-            <div class="field-label"><span>物业类型</span></div>
-            <div class="seg-track" style="--seg-count:3;" role="group" aria-label="物业类型">
-              <div id="typePill" class="seg-pill"></div>
-              <button type="button" class="seg-btn type-btn" data-type="高层" aria-pressed="true">高层</button>
-              <button type="button" class="seg-btn type-btn" data-type="多层" aria-pressed="false">多层</button>
-              <button type="button" class="seg-btn type-btn" data-type="低密度" aria-pressed="false">低密度</button>
-            </div>
-          </div>
-
-          <div>
-            <div class="field-label"><span>估算面积</span></div>
-            <div class="seg-track" style="--seg-count:3;" role="group" aria-label="估算面积">
-              <div id="areaPill" class="seg-pill"></div>
-              <button type="button" class="seg-btn area-btn" data-area="45" aria-pressed="false">45㎡</button>
-              <button type="button" class="seg-btn area-btn" data-area="60" aria-pressed="true">60㎡</button>
-              <button type="button" class="seg-btn area-btn" data-area="90" aria-pressed="false">90㎡</button>
-            </div>
-          </div>
-
-          <div>
-            <div class="field-label">
-              <label for="quoteSlider">对比房源报价</label>
-              <span id="quoteReadout" class="num" style="color:var(--ink);font-weight:600;">— 元/㎡·月</span>
-            </div>
-            <input id="quoteSlider" class="apple-slider" type="range" min="25" max="250" step="1" value="109">
-            <div class="slider-ends num">
-              <span>25</span>
-              <span>250 元/㎡</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Right: Hero Valuation & Apple Health-style Spectrum -->
-        <div class="est-right">
-          <div>
-            <div class="hero-eyebrow">模型预测合理租金</div>
-            <div class="hero-figure">
-              <span id="outPred" class="hero-num num">—</span>
-              <span class="hero-unit">元/㎡·月</span>
-            </div>
-            <div class="hero-sub">
-              <span id="outMonthly" class="num" style="color:var(--ink);font-weight:500;">—</span>
-              <span aria-hidden="true">·</span>
-              <span class="verdict-inline">
-                <span id="verdictDot" class="status-dot"></span>
-                <span id="verdictText">—</span>
-              </span>
-            </div>
-          </div>
-
-          <div>
-            <div class="spectrum-head">
-              <span>街道同类型实测分布与报价位置</span>
-              <span id="maeBandLabel" class="num">测试误差带 ±—</span>
-            </div>
-            <div class="spectrum-track-wrap" aria-label="租金分布标尺">
-              <div class="spectrum-base"></div>
-              <div id="fairBand" class="spectrum-band"></div>
-              <div id="predTick" class="spectrum-tick"></div>
-              <div id="quoteDot" class="spectrum-dot"></div>
-            </div>
-            <div class="spectrum-caps num">
-              <span id="lowCap" class="spectrum-cap-edge">—</span>
-              <span id="midCap" class="spectrum-cap-mid">估值 —</span>
-              <span id="highCap" class="spectrum-cap-edge" style="text-align:right;">—</span>
-            </div>
-          </div>
-
-          <div class="ref-strip">
-            <div>
-              <div class="ref-label">周边城中村单间均价</div>
-              <div id="outVillage" class="ref-val num">—</div>
-            </div>
-            <div>
-              <div class="ref-label">报价偏差</div>
-              <div id="outDiff" class="ref-val num">—</div>
-            </div>
-            <div>
-              <div class="ref-label">同街道该类型样本</div>
-              <div id="outSamples" class="ref-val num">—</div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <p class="est-footnote">输入行政区、街道与物业类型即可实时调用 <code style="font-family:ui-monospace,SFMono-Regular,monospace;">/api/predict</code> 返回 Spark MLlib 回归估值；拖动报价滑块可即时判断性价比或溢价程度。</p>
-    </section>
-    {% endif %}
-
-    {% if reg_eval %}
-    <!-- Spark MLlib Supervised Regression Evaluation & Top 10 Valuation -->
-    <div class="grid-2-uneven">
-      <section class="card">
+    <!-- TAB 1: 智能估价 -->
+    <div id="tab-estimator" class="tab-panel{% if active_tab != 'estimator' %} hidden{% endif %}">
+      {% if has_estimator %}
+      <section class="card" id="estimator">
         <div class="card-head">
-          <h2 class="card-title">监督回归模型对比</h2>
-          <span class="card-sub num">80/20 切分 · seed=42</span>
+          <h1 class="card-title">深圳租金智能估价器</h1>
+          <div class="card-sub">
+            <span id="tierDot" class="status-dot"></span>
+            <span id="tierText" style="color:var(--ink);font-weight:500;">—</span>
+          </div>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th class="left">模型</th>
-                <th>Train/Test</th>
-                <th>RMSE</th>
-                <th>MAE</th>
-                <th>R²</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for r in reg_eval %}
-              <tr class="{% if r.is_best|lower == 'true' %}row-best{% endif %}">
-                <td class="left">
-                  {{ r.model_name }}
-                  {% if r.is_best|lower == 'true' %}<span class="pill pill-accent" style="margin-left:6px;">最优</span>{% endif %}
-                </td>
-                <td class="num">{{ r.train_n }}/{{ r.test_n }}</td>
-                <td class="num">{{ '%.2f'|format(r.rmse|float) }}</td>
-                <td class="num">{{ '%.2f'|format(r.mae|float) }}</td>
-                <td class="num">{{ '%.4f'|format(r.r2|float) }}</td>
-              </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
-        <p class="note">输入特征：行政区、街道、物业类型、KMeans 街道梯队（无监督结果作为监督特征）与周边城中村单间均价；零目标泄漏。</p>
-        <div style="margin-top:20px;padding-top:16px;border-top:1px solid var(--hairline);">
-          <div class="field-label" style="margin-bottom:10px;"><span>全量小区估值分布（±10% 阈值）</span><span class="num">n={{ val_total }}</span></div>
-          <div class="grid-3" style="gap:10px;">
-            <div class="tier-card" style="padding:11px 12px;">
-              <div class="tier-top"><span class="status-dot" style="background:var(--ok);"></span><span>高性价比</span></div>
-              <div class="tier-count num" style="font-size:20px;">{{ val_counts.bargain }}</div>
-              <div class="tier-desc num">{{ '%.1f'|format(val_counts.bargain * 100.0 / val_total if val_total else 0) }}%</div>
+
+        <div class="estimator-grid">
+          <div class="est-left">
+            <div>
+              <div class="field-label">
+                <label for="streetSelect">地段（行政区 · 街道）</label>
+              </div>
+              <div class="select-wrap">
+                <select id="streetSelect" class="apple-select">
+                  {% for dist, sts in grouped_streets %}
+                  <optgroup label="{{ dist }}">
+                    {% for st in sts %}
+                    <option value="{{ dist }}|||{{ st }}"{% if dist == default_district and st == default_street %} selected{% endif %}>{{ dist }} · {{ st }}</option>
+                    {% endfor %}
+                  </optgroup>
+                  {% endfor %}
+                </select>
+                <svg class="select-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4.5 6.5L8 10l3.5-3.5" />
+                </svg>
+              </div>
             </div>
-            <div class="tier-card" style="padding:11px 12px;">
-              <div class="tier-top"><span class="status-dot" style="background:var(--accent);"></span><span>合理区间</span></div>
-              <div class="tier-count num" style="font-size:20px;">{{ val_counts.fair }}</div>
-              <div class="tier-desc num">{{ '%.1f'|format(val_counts.fair * 100.0 / val_total if val_total else 0) }}%</div>
+
+            <div>
+              <div class="field-label"><span>物业类型</span></div>
+              <div class="seg-track" style="--seg-count:3;" role="group" aria-label="物业类型">
+                <div id="typePill" class="seg-pill"></div>
+                <button type="button" class="seg-btn type-btn" data-type="高层" aria-pressed="true">高层</button>
+                <button type="button" class="seg-btn type-btn" data-type="多层" aria-pressed="false">多层</button>
+                <button type="button" class="seg-btn type-btn" data-type="低密度" aria-pressed="false">低密度</button>
+              </div>
             </div>
-            <div class="tier-card" style="padding:11px 12px;">
-              <div class="tier-top"><span class="status-dot" style="background:var(--bad);"></span><span>溢价偏高</span></div>
-              <div class="tier-count num" style="font-size:20px;">{{ val_counts.premium }}</div>
-              <div class="tier-desc num">{{ '%.1f'|format(val_counts.premium * 100.0 / val_total if val_total else 0) }}%</div>
+
+            <div>
+              <div class="field-label"><span>估算面积</span></div>
+              <div class="seg-track" style="--seg-count:3;" role="group" aria-label="估算面积">
+                <div id="areaPill" class="seg-pill"></div>
+                <button type="button" class="seg-btn area-btn" data-area="45" aria-pressed="false">45㎡</button>
+                <button type="button" class="seg-btn area-btn" data-area="60" aria-pressed="true">60㎡</button>
+                <button type="button" class="seg-btn area-btn" data-area="90" aria-pressed="false">90㎡</button>
+              </div>
+            </div>
+
+            <div>
+              <div class="field-label">
+                <label for="quoteSlider">对比房源报价</label>
+                <span id="quoteReadout" class="num" style="color:var(--ink);font-weight:600;">— 元/㎡·月</span>
+              </div>
+              <input id="quoteSlider" class="apple-slider" type="range" min="25" max="250" step="1" value="109">
+              <div class="slider-ends num">
+                <span>25</span>
+                <span>250 元/㎡</span>
+              </div>
             </div>
           </div>
-          <div class="note" style="margin-top:14px;">输出口径：用测试集选出最优模型后，在全量 {{ val_total }} 条样本上重训以覆盖全部 74 个街道，为线上 <code style="font-family:ui-monospace,SFMono-Regular,monospace;">/api/predict</code> 与残差榜单提供统一估值。</div>
+
+          <div class="est-right">
+            <div>
+              <div class="hero-eyebrow">模型预测合理租金</div>
+              <div class="hero-figure">
+                <span id="outPred" class="hero-num num">—</span>
+                <span class="hero-unit">元/㎡·月</span>
+              </div>
+              <div class="hero-sub">
+                <span id="outMonthly" class="num" style="color:var(--ink);font-weight:500;">—</span>
+                <span aria-hidden="true">·</span>
+                <span class="verdict-inline">
+                  <span id="verdictDot" class="status-dot"></span>
+                  <span id="verdictText">—</span>
+                </span>
+              </div>
+            </div>
+
+            <div>
+              <div class="spectrum-head">
+                <span>实测分布与报价位置</span>
+                <span id="maeBandLabel" class="num">误差 ±—</span>
+              </div>
+              <div class="spectrum-track-wrap" aria-label="租金分布标尺">
+                <div class="spectrum-base"></div>
+                <div id="fairBand" class="spectrum-band"></div>
+                <div id="predTick" class="spectrum-tick"></div>
+                <div id="quoteDot" class="spectrum-dot"></div>
+              </div>
+              <div class="spectrum-caps num">
+                <span id="lowCap" class="spectrum-cap-edge">—</span>
+                <span id="midCap" class="spectrum-cap-mid">估值 —</span>
+                <span id="highCap" class="spectrum-cap-edge" style="text-align:right;">—</span>
+              </div>
+            </div>
+
+            <div class="ref-strip">
+              <div>
+                <div class="ref-label">周边城中村单间均价</div>
+                <div id="outVillage" class="ref-val num">—</div>
+              </div>
+              <div>
+                <div class="ref-label">当前报价偏差</div>
+                <div id="outDiff" class="ref-val num">—</div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
+      {% endif %}
 
+      {% if top_bargain %}
       <section class="card">
-        <div class="card-head" style="align-items:center;">
+        <div class="card-head">
           <h2 class="card-title">小区估值榜单</h2>
           <div class="seg-track compact" style="--seg-count:2;" role="group" aria-label="榜单切换">
             <div id="rankPill" class="seg-pill"></div>
@@ -858,18 +817,18 @@ TEMPLATE = '''<!doctype html>
           <table id="bargainTable">
             <thead>
               <tr>
-                <th class="left">小区名称</th>
+                <th class="left">小区</th>
                 <th class="left">地段 · 类型</th>
                 <th>实际</th>
-                <th>预测</th>
+                <th>估值</th>
                 <th>偏差</th>
               </tr>
             </thead>
             <tbody>
               {% for r in top_bargain %}
-              <tr>
-                <td class="left" title="{{ r.name }}">{{ r.name[:12] }}{% if r.name|length > 12 %}…{% endif %}</td>
-                <td class="left" style="color:var(--muted);">{{ r.district }}·{{ r.street|replace('街道','') }}·{{ r.building_type }}</td>
+              <tr class="clickable" data-district="{{ r.district }}" data-street="{{ r.street }}" data-type="{{ r.building_type }}" data-quote="{{ r.actual_rent }}">
+                <td class="left" title="{{ r.name }}">{{ r.name[:14] }}{% if r.name|length > 14 %}…{% endif %}</td>
+                <td class="left" style="color:var(--muted);">{{ r.district }} · {{ r.street|replace('街道','') }} · {{ r.building_type }}</td>
                 <td class="num">{{ '%.1f'|format(r.actual_rent|float) }}</td>
                 <td class="num">{{ '%.1f'|format(r.pred_rent|float) }}</td>
                 <td class="num val-neg">{{ '%+.1f'|format(r.diff_pct|float) }}%</td>
@@ -880,18 +839,18 @@ TEMPLATE = '''<!doctype html>
           <table id="premiumTable" class="hidden">
             <thead>
               <tr>
-                <th class="left">小区名称</th>
+                <th class="left">小区</th>
                 <th class="left">地段 · 类型</th>
                 <th>实际</th>
-                <th>预测</th>
+                <th>估值</th>
                 <th>偏差</th>
               </tr>
             </thead>
             <tbody>
               {% for r in top_premium %}
-              <tr>
-                <td class="left" title="{{ r.name }}">{{ r.name[:12] }}{% if r.name|length > 12 %}…{% endif %}</td>
-                <td class="left" style="color:var(--muted);">{{ r.district }}·{{ r.street|replace('街道','') }}·{{ r.building_type }}</td>
+              <tr class="clickable" data-district="{{ r.district }}" data-street="{{ r.street }}" data-type="{{ r.building_type }}" data-quote="{{ r.actual_rent }}">
+                <td class="left" title="{{ r.name }}">{{ r.name[:14] }}{% if r.name|length > 14 %}…{% endif %}</td>
+                <td class="left" style="color:var(--muted);">{{ r.district }} · {{ r.street|replace('街道','') }} · {{ r.building_type }}</td>
                 <td class="num">{{ '%.1f'|format(r.actual_rent|float) }}</td>
                 <td class="num">{{ '%.1f'|format(r.pred_rent|float) }}</td>
                 <td class="num val-pos">{{ '%+.1f'|format(r.diff_pct|float) }}%</td>
@@ -900,174 +859,182 @@ TEMPLATE = '''<!doctype html>
             </tbody>
           </table>
         </div>
-        <p class="note">基于全量 {{ val_total }} 条小区房型样本残差排序，单位：元/㎡·月。</p>
+        <p class="row-hint">点击任意小区可带入上方估价</p>
       </section>
-    </div>
-    {% endif %}
-
-    <!-- District Spatial Comparison -->
-    <div class="grid-2">
-      <section class="card">
-        <div class="card-head">
-          <h2 class="card-title">城中村 · 单间平均租金</h2>
-          <span class="card-sub">元/月</span>
-        </div>
-        {{ vbars|safe }}
-        <p class="note">2022 年度官方参考价；福田最高、坪山最低。</p>
-      </section>
-      <section class="card">
-        <div class="card-head">
-          <h2 class="card-title">小区 · 高层平均租金</h2>
-          <span class="card-sub">元/㎡·月</span>
-        </div>
-        {{ cbars|safe }}
-        <p class="note">已排除 0 值；南山最高、大鹏最低。</p>
-      </section>
+      {% endif %}
     </div>
 
-    {% if district_kmeans %}
-    <!-- KMeans Clustering & k Evaluation -->
-    <section class="card">
-      <div class="card-head">
-        <h2 class="card-title">Spark MLlib KMeans 行政区聚类</h2>
-        <span class="card-sub">4 项去共线特征 · StandardScaler · k=3</span>
-      </div>
-      <div class="grid-3" style="margin-bottom:18px;">
-        {% for t in district_tiers %}
-        <div class="tier-card">
-          <div class="tier-top">
-            <span class="status-dot" style="background:var({{ t.dot_var }});"></span>
-            <span>{{ t.label }}</span>
+    <!-- TAB 2: 空间分布 -->
+    <div id="tab-spatial" class="tab-panel{% if active_tab != 'spatial' %} hidden{% endif %}">
+      <div class="grid-2">
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">城中村 · 单间均价</h2>
+            <span class="card-sub">元/月</span>
           </div>
-          <div class="tier-count num">{{ t.count }} <span style="font-size:13px;font-weight:400;color:var(--muted);">个行政区</span></div>
-          <div class="tier-desc">{{ t.members }}</div>
-        </div>
-        {% endfor %}
-      </div>
-      <div class="table-wrap">{{ dkm_table|safe }}</div>
-    </section>
-    {% endif %}
-
-    {% if k_eval %}
-    <div class="grid-2">
-      <section class="card">
-        <div class="card-head">
-          <h2 class="card-title">k 选择评估 · 行政区级</h2>
-          <span class="card-sub num">n=10 · 4 项特征</span>
-        </div>
-        <div class="table-wrap">{{ eval_district_table|safe }}</div>
-      </section>
-      <section class="card">
-        <div class="card-head">
-          <h2 class="card-title">k 选择评估 · 街道级</h2>
-          <span class="card-sub num">n={{ street_n }} · 2 项特征</span>
-        </div>
-        <div class="table-wrap">{{ eval_street_table|safe }}</div>
-      </section>
-    </div>
-    {% endif %}
-
-    {% if street_kmeans %}
-    <section class="card">
-      <div class="card-head">
-        <h2 class="card-title">街道级 KMeans 聚类复核</h2>
-        <span class="card-sub num">n={{ street_n }} 个共有街道</span>
-      </div>
-      <div class="grid-3">
-        {% for t in street_tiers %}
-        <div class="tier-card">
-          <div class="tier-top">
-            <span class="status-dot" style="background:var({{ t.dot_var }});"></span>
-            <span>{{ t.label }}</span>
+          {{ vbars|safe }}
+        </section>
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">小区 · 高层均价</h2>
+            <span class="card-sub">元/㎡·月</span>
           </div>
-          <div class="tier-count num">{{ t.count }} <span style="font-size:13px;font-weight:400;color:var(--muted);">个街道</span></div>
-          <div class="tier-desc">{{ t.members }}</div>
+          {{ cbars|safe }}
+        </section>
+      </div>
+
+      {% if street_kmeans %}
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">街道级租金梯队查询</h2>
+          <span class="card-sub num">{{ street_n }} 个共有街道</span>
         </div>
-        {% endfor %}
-      </div>
-      <div class="filters">
-        <label>行政区
-          <select id="filter-district" class="filter-select" onchange="filterStreets()">
-            <option value="">全部</option>
-            {% for d in street_districts %}<option value="{{ d }}">{{ d }}</option>{% endfor %}
-          </select>
-        </label>
-        <label>档位
-          <select id="filter-tier" class="filter-select" onchange="filterStreets()">
-            <option value="">全部</option>
-            <option value="高租金街道">高租金街道</option>
-            <option value="中租金街道">中租金街道</option>
-            <option value="低租金街道">低租金街道</option>
-          </select>
-        </label>
-        <span id="street-visible-count" class="num" style="margin-left:auto;">共 {{ street_kmeans|length }} 条街道</span>
-      </div>
-      <div class="table-scroll">
-        <table id="street-table">
-          <thead>
-            <tr>
-              <th class="left">行政区</th>
-              <th class="left">街道</th>
-              <th class="left">聚类档位</th>
-              <th>城中村样本</th>
-              <th>小区样本</th>
-              <th>单间(元/月)</th>
-              <th>高层(元/㎡·月)</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for r in street_kmeans %}
-            <tr data-district="{{ r.district }}" data-tier="{{ r.cluster_label }}">
-              <td class="left">{{ r.district }}</td>
-              <td class="left">{{ r.street }}</td>
-              <td class="left">{{ tier_badge(r.cluster_label)|safe }}</td>
-              <td class="num">{{ r.village_samples }}</td>
-              <td class="num">{{ r.community_samples }}</td>
-              <td class="num">{{ r.studio_avg }}</td>
-              <td class="num">{{ r.highrise_avg }}</td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-    </section>
-    {% endif %}
+        <div class="tier-strip">
+          {% for t in street_tiers %}
+          <span class="tier-metric">
+            <span class="status-dot" style="background:var({{ t.dot_var }});"></span>
+            <span>{{ t.label|replace('街道','') }}</span>
+            <strong class="num">{{ t.count }}</strong>
+          </span>
+          {% endfor %}
+        </div>
+        <div class="filters">
+          <label>行政区
+            <select id="filter-district" class="filter-select" onchange="filterStreets()">
+              <option value="">全部</option>
+              {% for d in street_districts %}<option value="{{ d }}">{{ d }}</option>{% endfor %}
+            </select>
+          </label>
+          <label>梯队
+            <select id="filter-tier" class="filter-select" onchange="filterStreets()">
+              <option value="">全部</option>
+              <option value="高租金街道">高租金街道</option>
+              <option value="中租金街道">中租金街道</option>
+              <option value="低租金街道">低租金街道</option>
+            </select>
+          </label>
+          <span id="street-visible-count" class="num" style="margin-left:auto;">共 {{ street_kmeans|length }} 条</span>
+        </div>
+        <div class="table-scroll">
+          <table id="street-table">
+            <thead>
+              <tr>
+                <th class="left">行政区</th>
+                <th class="left">街道</th>
+                <th class="left">梯队</th>
+                <th>城中村单间 (元/月)</th>
+                <th>小区高层 (元/㎡·月)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for r in street_kmeans %}
+              <tr data-district="{{ r.district }}" data-tier="{{ r.cluster_label }}">
+                <td class="left">{{ r.district }}</td>
+                <td class="left">{{ r.street }}</td>
+                <td class="left">{{ tier_badge(r.cluster_label)|safe }}</td>
+                <td class="num">{{ r.studio_avg }}</td>
+                <td class="num">{{ r.highrise_avg }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      {% endif %}
+    </div>
 
-    {% if chart_files %}
-    <section class="card">
-      <div class="card-head">
-        <h2 class="card-title">分析与算法图表</h2>
-        <span class="card-sub">plot_spark_results.py 自动生成</span>
-      </div>
-      <div class="charts-grid">
-        {% for ch in chart_files %}
-        <figure class="chart-box{% if ch.wide %} wide{% endif %}" style="margin:0;">
-          <img class="chart-img" src="/charts/{{ ch.filename }}" alt="{{ ch.caption }}">
-          <figcaption class="chart-cap">{{ ch.caption }}</figcaption>
-        </figure>
-        {% endfor %}
-      </div>
-    </section>
-    {% endif %}
+    <!-- TAB 3: 模型评估 -->
+    <div id="tab-model" class="tab-panel{% if active_tab != 'model' %} hidden{% endif %}">
+      <div class="grid-2-eval">
+        {% if reg_eval %}
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">监督回归对比</h2>
+            <span class="card-sub num">80/20 切分 · n={{ val_total }}</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th class="left">模型</th>
+                  <th>RMSE</th>
+                  <th>MAE</th>
+                  <th>R²</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for r in reg_eval %}
+                <tr class="{% if r.is_best|lower == 'true' %}row-best{% endif %}">
+                  <td class="left">
+                    {{ r.model_name }}
+                    {% if r.is_best|lower == 'true' %}<span class="pill pill-accent" style="margin-left:6px;">最优</span>{% endif %}
+                  </td>
+                  <td class="num">{{ '%.2f'|format(r.rmse|float) }}</td>
+                  <td class="num">{{ '%.2f'|format(r.mae|float) }}</td>
+                  <td class="num">{{ '%.4f'|format(r.r2|float) }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          <div class="ratio-wrap">
+            <div class="field-label" style="margin-bottom:0;"><span>全量估值分布（±10%）</span></div>
+            <div class="ratio-bar">
+              <div class="ratio-seg" style="width:{{ val_pct.bargain }}%;background:var(--ok);"></div>
+              <div class="ratio-seg" style="width:{{ val_pct.fair }}%;background:var(--accent);"></div>
+              <div class="ratio-seg" style="width:{{ val_pct.premium }}%;background:var(--bad);"></div>
+            </div>
+            <div class="ratio-legend num">
+              <span><i class="status-dot" style="background:var(--ok);"></i>高性价比 <strong>{{ val_pct.bargain }}%</strong></span>
+              <span><i class="status-dot" style="background:var(--accent);"></i>合理区间 <strong>{{ val_pct.fair }}%</strong></span>
+              <span><i class="status-dot" style="background:var(--bad);"></i>溢价偏高 <strong>{{ val_pct.premium }}%</strong></span>
+            </div>
+          </div>
+        </section>
+        {% endif %}
 
-    <section class="card">
-      <details class="clean-details">
-        <summary>
-          <span>Spark SQL 分组汇总明细</span>
-          <span class="summary-hint">点击展开 / 收起</span>
-        </summary>
-        <div class="subhead">城中村（元/月）</div>
-        <div class="table-wrap">{{ vt|safe }}</div>
-        <div class="subhead">小区（元/㎡·月，0 值已排除）</div>
-        <div class="table-wrap">{{ ct|safe }}</div>
-      </details>
-    </section>
+        {% if district_kmeans %}
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">KMeans 三档分群 (k=3)</h2>
+            <span class="card-sub">行政区级</span>
+          </div>
+          {% for t in district_tiers %}
+          <div class="tier-row">
+            <span class="tier-row-label">
+              <span class="status-dot" style="background:var({{ t.dot_var }});"></span>
+              {{ t.label }}
+            </span>
+            <span class="tier-row-members">{{ t.members }}</span>
+          </div>
+          {% endfor %}
+          <div class="model-footnote num">
+            行政区轮廓系数 {{ k3_sil.district }} · 街道复核 {{ k3_sil.street }} · 去共线 4 特征
+          </div>
+        </section>
+        {% endif %}
+      </div>
+
+      {% if chart_files %}
+      <section class="card">
+        <div class="charts-grid">
+          {% for ch in chart_files %}
+          <figure class="chart-box{% if ch.wide %} wide{% endif %}">
+            <img class="chart-img" src="/charts/{{ ch.filename }}" alt="{{ ch.caption }}">
+            <figcaption class="chart-cap">{{ ch.caption }}</figcaption>
+          </figure>
+          {% endfor %}
+        </div>
+      </section>
+      {% endif %}
+    </div>
   </main>
 
 <script>
 const GRID_AVAIL = {{ grid_avail_json|safe }};
 const TYPES = ['高层', '多层', '低密度'];
 const AREAS = [45, 60, 90];
+const TAB_LIST = ['estimator', 'spatial', 'model'];
 const SLIDER_MIN = 25;
 const SLIDER_MAX = 250;
 
@@ -1081,14 +1048,14 @@ const SLIDER_MAX = 250;
   function apply(theme) {
     if (theme === 'dark') {
       root.setAttribute('data-theme', 'dark');
-      if (label) label.textContent = '浅色';
-      if (moon) moon.classList.add('hidden');
-      if (sun) sun.classList.remove('hidden');
+      label.textContent = '浅色';
+      moon.classList.add('hidden');
+      sun.classList.remove('hidden');
     } else {
       root.removeAttribute('data-theme');
-      if (label) label.textContent = '深色';
-      if (moon) moon.classList.remove('hidden');
-      if (sun) sun.classList.add('hidden');
+      label.textContent = '深色';
+      moon.classList.remove('hidden');
+      sun.classList.add('hidden');
     }
   }
   apply(saved === 'dark' ? 'dark' : 'light');
@@ -1099,7 +1066,33 @@ const SLIDER_MAX = 250;
   });
 })();
 
-// Street filter in KMeans table
+// Top sliding-pill navigation tabs
+(function initTabs() {
+  const pill = document.getElementById('navPill');
+  const btns = Array.from(document.querySelectorAll('.nav-btn'));
+  function activate(tab, pushUrl) {
+    const idx = Math.max(0, TAB_LIST.indexOf(tab));
+    pill.style.transform = `translateX(${idx * 100}%)`;
+    btns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tab === tab)));
+    TAB_LIST.forEach((name) => {
+      const panel = document.getElementById(`tab-${name}`);
+      if (panel) panel.classList.toggle('hidden', name !== tab);
+    });
+    if (pushUrl) {
+      const url = new URL(window.location.href);
+      if (tab === 'estimator') url.searchParams.delete('tab');
+      else url.searchParams.set('tab', tab);
+      window.history.replaceState({}, '', url);
+    }
+  }
+  const initial = {{ active_tab|tojson }};
+  activate(TAB_LIST.includes(initial) ? initial : 'estimator', false);
+  btns.forEach((btn) => {
+    btn.addEventListener('click', () => activate(btn.dataset.tab, true));
+  });
+})();
+
+// Street filter
 function filterStreets() {
   const d = document.getElementById('filter-district').value;
   const t = document.getElementById('filter-tier').value;
@@ -1111,10 +1104,10 @@ function filterStreets() {
     row.style.display = (okD && okT) ? '' : 'none';
     if (okD && okT) shown++;
   });
-  document.getElementById('street-visible-count').textContent = '显示 ' + shown + ' 条街道';
+  document.getElementById('street-visible-count').textContent = `显示 ${shown} 条`;
 }
 
-// Valuation Top 10 segmented switch
+// Top 10 ranking switch
 (function initRankToggle() {
   const pill = document.getElementById('rankPill');
   const btns = Array.from(document.querySelectorAll('.rank-btn'));
@@ -1125,18 +1118,13 @@ function filterStreets() {
     btn.addEventListener('click', () => {
       pill.style.transform = `translateX(${idx * 100}%)`;
       btns.forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
-      if (btn.dataset.rank === 'bargain') {
-        tBargain.classList.remove('hidden');
-        tPremium.classList.add('hidden');
-      } else {
-        tBargain.classList.add('hidden');
-        tPremium.classList.remove('hidden');
-      }
+      tBargain.classList.toggle('hidden', btn.dataset.rank !== 'bargain');
+      tPremium.classList.toggle('hidden', btn.dataset.rank === 'bargain');
     });
   });
 })();
 
-// Live Apple HIG Rent Estimator backed by /api/predict
+// Live Rent Estimator + clickable ranking linkage
 (function initEstimator() {
   const streetSelect = document.getElementById('streetSelect');
   if (!streetSelect) return;
@@ -1209,11 +1197,10 @@ function filterStreets() {
 
     document.getElementById('tierDot').style.backgroundColor = `var(${tierDotVar(data.street_tier)})`;
     document.getElementById('tierText').textContent = data.street_tier;
-    document.getElementById('modelMeta').textContent = `· ${data.best_model} · R²=${Number(data.test_r2).toFixed(3)}`;
 
     document.getElementById('outPred').textContent = pred.toFixed(1);
     document.getElementById('outMonthly').textContent = `${data.area}㎡ 预计月租 ¥${Math.round(data.monthly_rent).toLocaleString('zh-CN')}`;
-    document.getElementById('maeBandLabel').textContent = `测试误差带 ±${mae.toFixed(1)}`;
+    document.getElementById('maeBandLabel').textContent = `误差 ±${mae.toFixed(1)}`;
 
     let colorVar = '--accent';
     if (data.status === 'bargain') colorVar = '--ok';
@@ -1235,18 +1222,13 @@ function filterStreets() {
     quoteDot.style.left = `${clampPct(quote, rangeMin, rangeMax)}%`;
     quoteDot.style.backgroundColor = `var(${colorVar})`;
 
-    const lowCap = document.getElementById('lowCap');
-    const highCap = document.getElementById('highCap');
-    lowCap.textContent = `${data.min_name} ${Number(data.min_rent).toFixed(0)}`;
-    lowCap.title = `实测最低：${data.min_name} ${data.min_rent} 元/㎡`;
+    document.getElementById('lowCap').textContent = `${data.min_name} ${Number(data.min_rent).toFixed(0)}`;
     document.getElementById('midCap').textContent = `估值 ${pred.toFixed(1)}`;
-    highCap.textContent = `${data.max_name} ${Number(data.max_rent).toFixed(0)} 元/㎡`;
-    highCap.title = `实测最高：${data.max_name} ${data.max_rent} 元/㎡`;
+    document.getElementById('highCap').textContent = `${data.max_name} ${Number(data.max_rent).toFixed(0)}`;
 
     document.getElementById('outVillage').textContent = `¥${Math.round(Number(data.village_studio_avg)).toLocaleString('zh-CN')} / 月`;
     const sign = diff > 0 ? '+' : '';
     document.getElementById('outDiff').textContent = `${sign}${diff.toFixed(1)} 元/㎡ (${sign}${diffPct.toFixed(1)}%)`;
-    document.getElementById('outSamples').textContent = `${data.sample_count} 个小区`;
     applySliderFill(quote);
   }
 
@@ -1268,15 +1250,13 @@ function filterStreets() {
       if (reqId !== inflight) return;
       state.quote = Math.round(Number(data.quote));
       renderPrediction(data);
-    } catch (_) {
-      // Keep current display on transient network error
-    }
+    } catch (_) {}
   }
 
   streetSelect.addEventListener('change', (e) => {
-    const parts = e.target.value.split('|||');
-    state.district = parts[0];
-    state.street = parts[1];
+    const [d, s] = e.target.value.split('|||');
+    state.district = d;
+    state.street = s;
     syncTypeButtons();
     fetchPrediction(true);
   });
@@ -1304,6 +1284,28 @@ function filterStreets() {
     fetchPrediction(false);
   });
 
+  // Click any community in Top 10 table to inspect it live in the estimator
+  document.querySelectorAll('tr.clickable').forEach((row) => {
+    row.addEventListener('click', () => {
+      const d = row.dataset.district;
+      const s = row.dataset.street;
+      const t = row.dataset.type;
+      const q = Math.max(SLIDER_MIN, Math.min(SLIDER_MAX, Math.round(Number(row.dataset.quote))));
+      state.district = d;
+      state.street = s;
+      state.building_type = t;
+      state.quote = q;
+      const optVal = `${d}|||${s}`;
+      if (Array.from(streetSelect.options).some((o) => o.value === optVal)) {
+        streetSelect.value = optVal;
+      }
+      syncTypeButtons();
+      applySliderFill(q);
+      fetchPrediction(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  });
+
   syncTypeButtons();
   syncAreaButtons();
   fetchPrediction(true);
@@ -1329,32 +1331,30 @@ def tier_dot_var(label):
     return '--ok'
 
 
-def tier_pill_class(label):
-    if label in ('核心租金区', '高租金街道'):
-        return 'pill-bad'
-    if label in ('中间租金区', '中租金街道'):
-        return 'pill-warn'
-    return 'pill-muted'
-
-
 def tier_badge(label):
-    cls = tier_pill_class(label)
+    if label in ('核心租金区', '高租金街道'):
+        cls = 'pill-bad'
+    elif label in ('中间租金区', '中租金街道'):
+        cls = 'pill-warn'
+    else:
+        cls = 'pill-muted'
     return f'<span class="pill {cls}">{html.escape(label)}</span>'
 
 
-def render_bars(rows, key, unit):
+def render_bars(rows, key):
     if not rows:
-        return '<p class="note">暂无数据。</p>'
+        return '<p style="color:var(--muted);font-size:13px;">暂无数据。</p>'
     max_val = max(float(r[key]) for r in rows) or 1.0
     parts = []
     for r in rows:
         val = float(r[key])
         width = max(val / max_val * 100.0, 4.0)
+        formatted = f'{val:,.0f}' if val >= 200 else f'{val:.1f}'
         parts.append(
             f'<div class="bar-row">'
             f'<div class="bar-meta">'
             f'<span class="bar-name">{html.escape(r["district"])}</span>'
-            f'<span class="bar-stat num"><strong>{val:,.2f}</strong> {html.escape(unit)} · n={html.escape(str(r["sample_count"]))}</span>'
+            f'<span class="bar-stat num">{formatted}</span>'
             f'</div>'
             f'<div class="bar-rail"><div class="bar-fill" style="width:{width:.1f}%"></div></div>'
             f'</div>'
@@ -1362,59 +1362,14 @@ def render_bars(rows, key, unit):
     return ''.join(parts)
 
 
-def render_table(rows, cols, headers=None, left_cols=None, badge_col=None):
-    left_cols = set(left_cols or [cols[0]])
-    header_labels = headers or cols
-    th = ''.join(
-        f'<th class="{"left" if c in left_cols else ""}">{html.escape(h)}</th>'
-        for c, h in zip(cols, header_labels)
-    )
-    body_rows = []
-    for r in rows:
-        tds = []
-        for c in cols:
-            val = r.get(c, '')
-            cell = tier_badge(val) if c == badge_col else html.escape(str(val))
-            cls = 'left' if c in left_cols else 'num'
-            tds.append(f'<td class="{cls}">{cell}</td>')
-        body_rows.append('<tr>' + ''.join(tds) + '</tr>')
-    return '<table><thead><tr>' + th + '</tr></thead><tbody>' + ''.join(body_rows) + '</tbody></table>'
-
-
-def render_eval_table(rows):
-    body = []
-    for r in sorted(rows, key=lambda x: int(x['k'])):
-        is_sel = int(r['k']) == 3
-        cls = ' class="row-best"' if is_sel else ''
-        k_cell = (
-            f'{r["k"]} <span class="pill pill-accent" style="margin-left:4px;">选用</span>'
-            if is_sel else str(r['k'])
-        )
-        body.append(
-            f'<tr{cls}><td class="left">{k_cell}</td>'
-            f'<td class="num">{float(r["cost"]):.4f}</td>'
-            f'<td class="num">{float(r["silhouette"]):.4f}</td>'
-            f'<td class="num">{html.escape(str(r["num_iter"]))}</td></tr>'
-        )
-    return (
-        '<table><thead><tr><th class="left">簇数 k</th>'
-        '<th>WSSSE Cost</th><th>轮廓系数</th><th>迭代轮数</th></tr></thead>'
-        '<tbody>' + ''.join(body) + '</tbody></table>'
-    )
-
-
-def summarize_tiers(rows, order, item_key, preview_limit=None):
+def summarize_tiers(rows, order, item_key):
     cards = []
     for label in order:
         matched = [r[item_key] for r in rows if r['cluster_label'] == label]
-        if preview_limit and len(matched) > preview_limit:
-            members = '、'.join(matched[:preview_limit]) + f' 等 {len(matched)} 个'
-        else:
-            members = '、'.join(matched) if matched else '—'
         cards.append({
             'label': label,
             'count': len(matched),
-            'members': members,
+            'members': '、'.join(matched) if matched else '—',
             'dot_var': tier_dot_var(label),
         })
     return cards
@@ -1428,7 +1383,6 @@ def lookup_prediction(grid_rows, district, street, building_type):
     for r in grid_rows:
         if r['district'] == district and r['street'] == street and r['building_type'] == building_type:
             return r
-    # Fallback: same district + building_type average
     same_db = [r for r in grid_rows if r['district'] == district and r['building_type'] == building_type]
     if not same_db:
         same_db = [r for r in grid_rows if r['building_type'] == building_type] or grid_rows
@@ -1542,6 +1496,10 @@ def serve_chart(filename):
 
 @app.route('/')
 def home():
+    active_tab = (request.args.get('tab') or 'estimator').strip()
+    if active_tab not in TABS:
+        active_tab = 'estimator'
+
     v_rows = load_csv('village_by_district.csv')
     c_rows = load_csv('community_by_district.csv')
     dkm_rows = load_csv('district_kmeans.csv')
@@ -1552,12 +1510,13 @@ def home():
     val_rows = load_csv('community_valuation.csv')
 
     district_tiers = summarize_tiers(dkm_rows, ['核心租金区', '中间租金区', '外围租金区'], 'district') if dkm_rows else []
-    street_tiers = summarize_tiers(skm_rows, ['高租金街道', '中租金街道', '低租金街道'], 'street', preview_limit=5) if skm_rows else []
+    street_tiers = summarize_tiers(skm_rows, ['高租金街道', '中租金街道', '低租金街道'], 'street') if skm_rows else []
 
-    eval_d = [r for r in eval_rows if r['scope'] == 'district']
-    eval_s = [r for r in eval_rows if r['scope'] == 'street']
+    k3_sil = {'district': '—', 'street': '—'}
+    for r in eval_rows:
+        if r.get('k') == '3' and r.get('scope') in k3_sil:
+            k3_sil[r['scope']] = f"{float(r['silhouette']):.3f}"
 
-    # Group streets & available building types for the Estimator
     dist_map = defaultdict(set)
     grid_avail = defaultdict(list)
     for r in grid_rows:
@@ -1569,23 +1528,28 @@ def home():
         (d, sorted(dist_map[d]))
         for d in sorted(dist_map.keys(), key=district_sort_key)
     ]
-    street_options_count = sum(len(sts) for _, sts in grouped_streets)
     default_district = '南山区' if '粤海街道' in dist_map.get('南山区', set()) else (grouped_streets[0][0] if grouped_streets else '')
     default_street = '粤海街道' if '粤海街道' in dist_map.get('南山区', set()) else (grouped_streets[0][1][0] if grouped_streets else '')
 
-    # Sort valuation rankings (bargain lowest diff_pct, premium highest diff_pct)
     top_bargain = sorted(val_rows, key=lambda r: float(r['diff_pct']))[:10] if val_rows else []
     top_premium = sorted(val_rows, key=lambda r: float(r['diff_pct']), reverse=True)[:10] if val_rows else []
-    val_counts = {
-        'bargain': sum(1 for r in val_rows if r['valuation_tag'] == '高性价比'),
-        'fair': sum(1 for r in val_rows if r['valuation_tag'] == '合理区间'),
-        'premium': sum(1 for r in val_rows if r['valuation_tag'] == '溢价偏高'),
-    }
+    val_total = len(val_rows)
+    if val_total:
+        b_n = sum(1 for r in val_rows if r['valuation_tag'] == '高性价比')
+        f_n = sum(1 for r in val_rows if r['valuation_tag'] == '合理区间')
+        p_n = sum(1 for r in val_rows if r['valuation_tag'] == '溢价偏高')
+        val_pct = {
+            'bargain': round(b_n * 100.0 / val_total, 1),
+            'fair': round(f_n * 100.0 / val_total, 1),
+            'premium': round(p_n * 100.0 / val_total, 1),
+        }
+    else:
+        val_pct = {'bargain': 0.0, 'fair': 0.0, 'premium': 0.0}
 
     chart_specs = [
-        ('图5_Spark回归模型评估与租金预测.png', '图 5：Spark MLlib 三模型测试集对比与预测值 vs 实际值', True),
-        ('图3_KMeans行政区聚类.png', '图 3：行政区级 KMeans(k=3) 聚类散点图（4 项去共线特征）', False),
-        ('图4_KMeans评估与街道级聚类.png', '图 4：k=2..6 参数评估曲线与街道级 KMeans 聚类验证', False),
+        ('图5_Spark回归模型评估与租金预测.png', '图 5：三模型测试集对比与预测值 vs 实际值', True),
+        ('图3_KMeans行政区聚类.png', '图 3：行政区级 KMeans(k=3) 聚类散点图', False),
+        ('图4_KMeans评估与街道级聚类.png', '图 4：k=2..6 评估曲线与街道级聚类验证', False),
     ]
     chart_files = [
         {'filename': fn, 'caption': cap, 'wide': wide}
@@ -1593,52 +1557,26 @@ def home():
         if (CHART_DIR / fn).is_file()
     ]
 
-    dkm_table = render_table(
-        dkm_rows,
-        ['district', 'cluster_label', 'village_samples', 'community_samples',
-         'studio_avg', 'low_density_avg', 'midrise_avg', 'highrise_avg'],
-        ['行政区', '聚类档位', '城中村样本', '小区样本',
-         '单间(元/月)', '低密度(元/㎡)', '多层(元/㎡)', '高层(元/㎡)'],
-        left_cols={'district', 'cluster_label'},
-        badge_col='cluster_label',
-    ) if dkm_rows else ''
-
-    vt = render_table(
-        v_rows,
-        ['district', 'sample_count', 'studio_avg', 'one_bed_avg', 'two_bed_avg', 'three_bed_plus_avg'],
-        ['行政区', '样本数', '单间', '一房一厅', '两房', '三房及以上'],
-    )
-    ct = render_table(
-        c_rows,
-        ['district', 'sample_count', 'low_density_avg', 'midrise_avg', 'highrise_avg'],
-        ['行政区', '样本数', '低密度', '多层', '高层'],
-    )
-
     street_districts = sorted({r['district'] for r in skm_rows}, key=district_sort_key) if skm_rows else []
 
     return render_template_string(
         TEMPLATE,
+        active_tab=active_tab,
         has_estimator=bool(grid_rows),
         grouped_streets=grouped_streets,
-        street_options_count=street_options_count,
         default_district=default_district,
         default_street=default_street,
         grid_avail_json=json.dumps(dict(grid_avail), ensure_ascii=False),
         reg_eval=reg_eval,
         top_bargain=top_bargain,
         top_premium=top_premium,
-        val_counts=val_counts,
-        val_total=len(val_rows),
-        vbars=render_bars(v_rows, 'studio_avg', '元/月'),
-        cbars=render_bars(c_rows, 'highrise_avg', '元/㎡·月'),
-        vt=vt,
-        ct=ct,
+        val_total=val_total,
+        val_pct=val_pct,
+        vbars=render_bars(v_rows, 'studio_avg'),
+        cbars=render_bars(c_rows, 'highrise_avg'),
         district_kmeans=dkm_rows,
         district_tiers=district_tiers,
-        dkm_table=dkm_table,
-        k_eval=eval_rows,
-        eval_district_table=render_eval_table(eval_d),
-        eval_street_table=render_eval_table(eval_s),
+        k3_sil=k3_sil,
         street_kmeans=skm_rows,
         street_tiers=street_tiers,
         street_districts=street_districts,
@@ -1648,5 +1586,23 @@ def home():
     )
 
 
+def main():
+    parser = argparse.ArgumentParser(description='深圳租房租金分析与智能估价平台')
+    parser.add_argument('--host', default='127.0.0.1', help='监听地址（默认 127.0.0.1）')
+    parser.add_argument('--port', type=int, default=8088, help='监听端口（默认 8088）')
+    args = parser.parse_args()
+
+    logging.getLogger('werkzeug').setLevel(logging.ERROR)
+    server = make_server(args.host, args.port, app, threaded=True)
+    print(f'深圳租房租金分析与智能估价平台已启动: http://{args.host}:{args.port}', flush=True)
+    print('请在浏览器中打开上述地址（按 Ctrl+C 停止服务）', flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print('\n服务已停止。', flush=True)
+    finally:
+        server.server_close()
+
+
 if __name__ == '__main__':
-    app.run(host='127.0.0.1', port=8088, debug=False)
+    main()

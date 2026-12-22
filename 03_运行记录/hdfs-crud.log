@@ -1,6 +1,6 @@
-[ENV] JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64（来源：环境变量）
-[ENV] HADOOP_HOME=/usr/local/hadoop（来源：环境变量）
-[ENV] HADOOP_CONF_DIR=/usr/local/hadoop/etc/hadoop（来源：环境变量）
+[ENV] JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64（来源：环境变量）
+[ENV] HADOOP_HOME=/home/jzc/大数据/project/.runtime/hadoop（来源：候选目录）
+[ENV] HADOOP_CONF_DIR=/home/jzc/大数据/project/.runtime/hadoop/etc/hadoop（来源：HADOOP_HOME）
 
 [READ/QUERY] initial records
 6361
@@ -24,5 +24,6 @@
 CRUD测试村,南山区,测试街道,测试地址,village,1000.0,1500.0,2000.0,2500.0,,,
 圳美旧村 matches: 0
 新屋村 matches (unchanged): 5
-Found 1 items
--rw-r--r--   1 hadoop supergroup     696037 2026-12-14 21:48 /rental-project/crud/rental_records.csv
+Found 2 items
+-rw-r--r--   1 jzc supergroup         61 2026-12-12 14:43 /rental-project/crud/rental_demo.csv
+-rw-r--r--   1 jzc supergroup     689677 2026-12-22 13:00 /rental-project/crud/rental_records.csv
