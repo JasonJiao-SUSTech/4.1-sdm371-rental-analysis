@@ -1,14 +1,14 @@
 # 深圳租房租金空间差异分析与可视化
 
-基于 Kafka、HDFS、Spark 与 Flask 的深圳城中村/小区租赁参考价格全流程数据分析项目。本 README 说明当前工作区的运行入口、跨机器环境探测、依赖与运行注意事项；项目在原有报告、README 与答辩 PPT 基础上补充了 Spark MLlib KMeans 聚类结果，并统一了小区租金单位标注。
+基于 Kafka、HDFS、Spark（SQL + MLlib）与 Flask 的深圳城中村/小区租赁参考价格全流程数据分析项目。本 README 说明当前工作区的运行入口、跨机器环境探测、依赖与运行注意事项；项目在 Spark SQL 行政区/街道双粒度统计基础上，完整实现了去共线 KMeans 无监督聚类与 k 值评估、三模型监督回归与小区估值预测、Apple HIG 三标签交互式估价平台，并已同步更新新版项目报告（DOCX/PDF）与 22 页答辩 PPT。
 
 ## 目录结构
 
 ```text
 project/
-├── 01_源代码/           # 环境探测、Kafka 生产消费、HDFS CRUD、Spark SQL + MLlib 分析、图表生成、可视化页面、运行脚本
-├── 02_数据/             # 清洗数据、行政区/街道汇总表、KMeans 聚类与评估结果、源文件清单
-├── 03_运行记录/         # Kafka、HDFS CRUD、Spark SQL 与 MLlib 运行日志
+├── 01_源代码/           # 环境探测、一键编排、Kafka 生产消费、HDFS CRUD、Spark SQL + MLlib（聚类/回归）、图表生成、交互估价平台
+├── 02_数据/             # 12 份 CSV：清洗数据、源文件清单、双粒度汇总表、KMeans 聚类与评估、回归对比、预测网格与估值表
+├── 03_运行记录/         # Kafka、HDFS CRUD、Spark SQL 与 MLlib（聚类/回归）运行日志
 ├── 04_截图/             # 实机运行与交互页面截图（18 张）
 ├── 05_图表/             # 空间差异图、KMeans 聚类与评估图、回归评估与预测图（5 张）
 ├── 06_配置/             # HDFS / Kafka 配置与 cluster id
